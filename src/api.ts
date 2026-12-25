@@ -22,7 +22,8 @@ export interface PerpsPosition {
   markPrice: number;
   margin: number;
   unrealizedPnl: number;
-  liquidationPrice: number;
+  /** null when the venue reports none; the API sends 0 for that. */
+  liquidationPrice: number | null;
   fundingRate: number;
 }
 
@@ -33,9 +34,14 @@ export interface PerpsQuote {
   leverage: number;
   entryPrice: number;
   margin: number;
-  liquidationPrice: number;
+  liquidationPrice: number | null;
   fundingRate: number;
   fee: number;
+}
+
+export interface FundingPoint {
+  ts: string;
+  fundingRate: number | null;
 }
 
 export class SuwappuPerpsError extends Error {
@@ -69,6 +75,12 @@ function numberField(root: RecordLike, field: string, label: string): number {
     throw new SuwappuPerpsError(`Suwappu API returned an invalid ${label} response`, null);
   }
   return value;
+}
+
+/** The API encodes "no liquidation price" as 0; never pass that on as a price. */
+function liquidationPriceField(root: RecordLike, label: string): number | null {
+  const value = numberField(root, "liquidationPrice", label);
+  return value > 0 ? value : null;
 }
 
 function sideField(root: RecordLike, label: string): "long" | "short" {
@@ -112,7 +124,7 @@ function parsePosition(value: unknown): PerpsPosition {
     markPrice: numberField(row, "markPrice", "position"),
     margin: numberField(row, "margin", "position"),
     unrealizedPnl: numberField(row, "unrealizedPnl", "position"),
-    liquidationPrice: numberField(row, "liquidationPrice", "position"),
+    liquidationPrice: liquidationPriceField(row, "position"),
     fundingRate: numberField(row, "fundingRate", "position"),
   };
 }
@@ -126,10 +138,21 @@ function parseQuote(value: unknown): PerpsQuote {
     leverage: numberField(row, "leverage", "quote"),
     entryPrice: numberField(row, "entryPrice", "quote"),
     margin: numberField(row, "margin", "quote"),
-    liquidationPrice: numberField(row, "liquidationPrice", "quote"),
+    liquidationPrice: liquidationPriceField(row, "quote"),
     fundingRate: numberField(row, "fundingRate", "quote"),
     fee: numberField(row, "fee", "quote"),
   };
+}
+
+function parseFundingPoint(value: unknown): FundingPoint {
+  const row = record(value, "funding history");
+  // History decimals are strings, or null when the venue value was unusable.
+  const raw = row.funding_rate;
+  const rate = typeof raw === "string" && raw.trim() ? Number(raw) : null;
+  if ((raw !== null && typeof raw !== "string") || (rate !== null && !Number.isFinite(rate))) {
+    throw new SuwappuPerpsError("Suwappu API returned an invalid funding history response", null);
+  }
+  return { ts: stringField(row, "ts", "funding history"), fundingRate: rate };
 }
 
 function emitApiEvent(
@@ -180,6 +203,34 @@ async function responseJson(response: Response, operation: string): Promise<unkn
   }
 }
 
+/**
+ * Errors never echo upstream bodies, with one exception: the region gate's own
+ * notice. It is final. Do not retry it or look for another route to the data.
+ */
+async function httpError(response: Response, operation: string): Promise<SuwappuPerpsError> {
+  if (response.status !== 451) {
+    return new SuwappuPerpsError(
+      `Suwappu API ${operation} failed with HTTP ${response.status}`,
+      response.status,
+    );
+  }
+  let notice = "This service is not available in your region.";
+  try {
+    const body = (await response.json()) as RecordLike | null;
+    if (body?.error === "REGION_RESTRICTED" && typeof body.message === "string") {
+      const text = body.message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, 300);
+      if (text) notice = text;
+    }
+  } catch {
+    // Keep the default notice.
+  }
+  return new SuwappuPerpsError(`${notice} (HTTP 451)`, 451);
+}
+
+export function isRegionRestricted(error: unknown): boolean {
+  return error instanceof SuwappuPerpsError && error.status === 451;
+}
+
 async function getJson(
   operation: string,
   path: string,
@@ -225,10 +276,7 @@ async function getJson(
         await pause(retryDelay(response, attempt));
         continue;
       }
-      throw new SuwappuPerpsError(
-        `Suwappu API ${operation} failed with HTTP ${response.status}`,
-        response.status,
-      );
+      throw await httpError(response, operation);
     }
 
     try {
@@ -270,10 +318,7 @@ async function postJson(
   }
   if (!response.ok) {
     emitApiEvent(config, operation, "error", 1, startedAt, response.status);
-    throw new SuwappuPerpsError(
-      `Suwappu API ${operation} failed with HTTP ${response.status}`,
-      response.status,
-    );
+    throw await httpError(response, operation);
   }
   try {
     const payload = await responseJson(response, operation);
@@ -286,6 +331,13 @@ async function postJson(
   }
 }
 
+// The history route stays locked until this
+// process has made a successful authenticated read on a route that does.
+let regionCleared = false;
+
+const HISTORY_PAGE_SIZE = 1_000;
+const HISTORY_MAX_PAGES = 3;
+
 /**
  * Least-authority Suwappu perps client. GET reads use bounded retries; quote is
  * intentionally one-shot because the hosted MCP contract marks it non-idempotent.
@@ -296,8 +348,8 @@ export const perpsApi = {
       const root = record(value, "markets");
       return arrayField(root, "markets", "markets").map(parseMarket);
     })) as PerpsMarket[],
-  positions: async (address: string): Promise<PerpsPosition[]> =>
-    (await getJson(
+  positions: async (address: string): Promise<PerpsPosition[]> => {
+    const positions = (await getJson(
       "perps.positions",
       "/v1/agent/perps/positions",
       { address },
@@ -306,7 +358,38 @@ export const perpsApi = {
         const root = record(value, "positions");
         return arrayField(root, "positions", "positions").map(parsePosition);
       },
-    )) as PerpsPosition[],
+    )) as PerpsPosition[];
+    regionCleared = true;
+    return positions;
+  },
+  /** Captured funding samples from `start` onward, oldest first (about one a minute). */
+  fundingHistory: async (asset: string, start: Date): Promise<FundingPoint[]> => {
+    if (!regionCleared) {
+      throw new Error("Funding history requires a successful positions read first");
+    }
+    const points: FundingPoint[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
+      const result = (await getJson(
+        "data.perps_history",
+        "/v1/data/perps/history",
+        // Without `start` the API returns its oldest rows, not the latest.
+        { symbol: asset, start: start.toISOString(), limit: String(HISTORY_PAGE_SIZE), cursor },
+        true,
+        (value) => {
+          const root = record(value, "funding history");
+          return {
+            points: arrayField(root, "metrics", "funding history").map(parseFundingPoint),
+            next: typeof root.next_cursor === "string" ? root.next_cursor : undefined,
+          };
+        },
+      )) as { points: FundingPoint[]; next: string | undefined };
+      points.push(...result.points);
+      if (!result.next) return points;
+      cursor = result.next;
+    }
+    throw new SuwappuPerpsError("Suwappu API returned more funding history than requested", null);
+  },
   quote: async (args: {
     market: string;
     side: "long" | "short";

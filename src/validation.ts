@@ -5,7 +5,26 @@ export function positiveInteger(value: number, flag: string): number {
   return value;
 }
 
+export function boundedInteger(value: number, flag: string, maximum: number): number {
+  if (positiveInteger(value, flag) > maximum) {
+    throw new Error(`${flag} must be at most ${maximum}`);
+  }
+  return value;
+}
+
 export const SUWAPPU_QUOTE_MAX_LEVERAGE = 20;
+
+// The quote route answers a generic HTTP 500 below this, so check it here first.
+export const SUWAPPU_QUOTE_MIN_MARGIN_USD = 10;
+
+export function validateQuoteMargin(size: number, leverage: number, markPrice: number): void {
+  const margin = (size * markPrice) / leverage;
+  if (!Number.isFinite(margin) || margin < SUWAPPU_QUOTE_MIN_MARGIN_USD) {
+    throw new Error(
+      `Quotes need at least $${SUWAPPU_QUOTE_MIN_MARGIN_USD} of margin; this size and leverage come to about $${margin.toFixed(2)} at the current mark price`,
+    );
+  }
+}
 
 export function effectiveQuoteMaxLeverage(marketMaxLeverage: number): number {
   if (!Number.isFinite(marketMaxLeverage) || marketMaxLeverage <= 0) {

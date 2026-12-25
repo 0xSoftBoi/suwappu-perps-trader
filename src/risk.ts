@@ -13,7 +13,7 @@ export interface PerpsPositionView {
   markPrice: number;
   margin: number;
   unrealizedPnl: number;
-  liquidationPrice: number;
+  liquidationPrice: number | null;
   fundingRate?: number;
 }
 
@@ -72,7 +72,9 @@ export function buildPositionRisk(
   const warnings: string[] = [];
   const markPrice = Number.isFinite(position.markPrice) ? position.markPrice : 0;
   const liquidationPrice =
-    Number.isFinite(position.liquidationPrice) && position.liquidationPrice > 0
+    position.liquidationPrice !== null &&
+    Number.isFinite(position.liquidationPrice) &&
+    position.liquidationPrice > 0
       ? position.liquidationPrice
       : null;
 
@@ -128,7 +130,7 @@ export function buildPositionRisk(
     fundingRate:
       position.fundingRate === undefined || !Number.isFinite(position.fundingRate)
         ? null
-        : round(position.fundingRate),
+        : round(position.fundingRate, 12),
     pnlOnMarginPct: pnlOnMarginPct === null ? null : round(pnlOnMarginPct),
     liquidationDistancePct:
       liquidationDistancePct === null ? null : round(liquidationDistancePct),

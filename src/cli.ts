@@ -1,13 +1,16 @@
 #!/usr/bin/env bun
 import { Command } from "commander";
 import { perpsApi } from "./api.js";
+import { fundingTrends, MAX_FUNDING_HOURS, type FundingTrend } from "./funding.js";
 import { buildRiskSnapshot, validateWarningThreshold } from "./risk.js";
 import { acquireStateLock, loadWatchState, saveWatchState } from "./state.js";
 import {
+  boundedInteger,
   effectiveQuoteMaxLeverage,
   positiveInteger,
   validateAddress,
   validatePerpsQuote,
+  validateQuoteMargin,
 } from "./validation.js";
 import { evaluateWatch, validateWatchRule } from "./watch.js";
 
@@ -50,10 +53,26 @@ function printRiskSnapshot(snapshot: ReturnType<typeof buildRiskSnapshot>): void
   }
 }
 
+function printFundingTrends(trends: FundingTrend[]): void {
+  const pct = (rate: number | null) => (rate === null ? "n/a" : `${(rate * 100).toFixed(5)}%`);
+  for (const trend of trends) {
+    if (trend.status !== "ok") {
+      const why = trend.status === "no_data" ? "nothing captured" : "history unavailable";
+      console.log(`\n  ${trend.market} funding, last ${trend.hours}h: ${why}`);
+      continue;
+    }
+    console.log(
+      `\n  ${trend.market} funding, last ${trend.hours}h: avg ${pct(trend.averageRate)} | ` +
+        `min ${pct(trend.minRate)} | max ${pct(trend.maxRate)} | latest ${pct(trend.latestRate)}`,
+    );
+    console.log(`    ${trend.samples} samples, ${trend.firstAt} to ${trend.latestAt}`);
+  }
+}
+
 const program = new Command()
   .name("suwappu-perps")
   .description("Standalone read-only Suwappu perpetual-futures risk monitor")
-  .version("2.0.0");
+  .version("2.1.0");
 
 program
   .command("markets")
@@ -102,6 +121,7 @@ program
       leverage: opts.leverage,
       maxLeverage: effectiveQuoteMaxLeverage(market.maxLeverage),
     });
+    validateQuoteMargin(opts.size, opts.leverage, market.markPrice);
     const quote = await perpsApi.quote({
       market: market.name,
       side,
@@ -116,7 +136,9 @@ program
     console.log("  Indicative read-only quote — no position is opened.");
     console.log(`  Entry Price:       $${quote.entryPrice.toLocaleString()}`);
     console.log(`  Margin Required:   $${quote.margin.toFixed(2)}`);
-    console.log(`  Liquidation Price: $${quote.liquidationPrice.toFixed(2)}`);
+    console.log(
+      `  Liquidation Price: ${quote.liquidationPrice === null ? "not available" : `$${quote.liquidationPrice.toFixed(2)}`}`,
+    );
     console.log(`  Fee:               $${quote.fee.toFixed(2)}`);
     console.log(`  Funding Rate:      ${(quote.fundingRate * 100).toFixed(4)}%`);
   });
@@ -144,7 +166,7 @@ program
           ? `+$${position.unrealizedPnl.toFixed(2)}`
           : `-$${Math.abs(position.unrealizedPnl).toFixed(2)}`;
       console.log(
-        `  ${position.market} ${position.side.toUpperCase()} ${position.size} @ $${position.entryPrice} → $${position.markPrice} | ${position.leverage}x | PnL: ${pnl}`,
+        `  ${position.market} ${position.side.toUpperCase()} ${position.size} @ $${position.entryPrice} → $${position.markPrice} | ${position.leverage}x | Liq: ${position.liquidationPrice === null ? "not available" : `$${position.liquidationPrice}`} | PnL: ${pnl}`,
       );
     }
   });
@@ -159,13 +181,30 @@ program
     Number,
     10,
   )
+  .option(
+    "--funding-hours <n>",
+    `add the funding-rate trend for held markets over the last n hours (1-${MAX_FUNDING_HOURS})`,
+    Number,
+  )
   .option("--json", "JSON output")
   .action(async (opts) => {
     const address = resolveAddress(opts.address);
     const warnWithinPct = validateWarningThreshold(opts.warnWithin);
+    const fundingHours: number | null =
+      opts.fundingHours === undefined
+        ? null
+        : boundedInteger(opts.fundingHours, "--funding-hours", MAX_FUNDING_HOURS);
     const snapshot = await snapshotFor(address, warnWithinPct);
-    if (opts.json) console.log(JSON.stringify(snapshot, null, 2));
-    else printRiskSnapshot(snapshot);
+    const trends =
+      fundingHours === null
+        ? null
+        : await fundingTrends(snapshot.positions.map((position) => position.market), fundingHours);
+    if (opts.json) {
+      console.log(JSON.stringify(trends ? { ...snapshot, fundingTrends: trends } : snapshot, null, 2));
+      return;
+    }
+    printRiskSnapshot(snapshot);
+    if (trends) printFundingTrends(trends);
   });
 
 program

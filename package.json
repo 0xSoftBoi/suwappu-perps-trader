@@ -1,6 +1,6 @@
 {
   "name": "suwappu-perps-trader",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Standalone read-only perpetual-futures risk monitor built on Suwappu",
   "type": "module",
   "bin": {

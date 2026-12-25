@@ -103,7 +103,7 @@ def build_position_risk(
         "fundingRate": (
             None
             if position.funding_rate is None or not math.isfinite(position.funding_rate)
-            else _rounded(position.funding_rate)
+            else _rounded(position.funding_rate, 12)
         ),
         "pnlOnMarginPct": (
             None if pnl_on_margin_pct is None else _rounded(pnl_on_margin_pct)

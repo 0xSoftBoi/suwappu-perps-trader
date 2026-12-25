@@ -15,6 +15,7 @@ from suwappu import create_client
 
 
 SUWAPPU_QUOTE_MAX_LEVERAGE = 20.0
+SUWAPPU_QUOTE_MIN_MARGIN_USD = 10.0
 
 
 def require_api_key() -> str:
@@ -26,8 +27,28 @@ def require_api_key() -> str:
     return value
 
 
+def region_notice(error: Exception) -> str:
+    """The region gate's own notice: the one upstream message that is shown."""
+    try:
+        body = json.loads(getattr(error, "body", ""))
+        if body["error"] == "REGION_RESTRICTED" and isinstance(body["message"], str):
+            text = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", body["message"]).strip()[:300]
+            if text:
+                return text
+    except (ValueError, TypeError, KeyError):
+        pass
+    return "This service is not available in your region."
+
+
+def liquidation_or_none(price: float) -> float | None:
+    """The API encodes "no liquidation price" as 0."""
+    return price if math.isfinite(price) and price > 0 else None
+
+
 def safe_error_message(error: Exception) -> str:
     status = getattr(error, "status", None)
+    if status == 451:
+        return f"{region_notice(error)} (HTTP 451)"
     if isinstance(status, int):
         return f"Suwappu API request failed with HTTP {status}"
     if isinstance(error, (ValueError, RuntimeError)):
@@ -101,6 +122,12 @@ async def cmd_quote(args: argparse.Namespace) -> None:
                 "current Suwappu quote route; "
                 f"requested {args.leverage}x"
             )
+        margin = args.size * market.mark_price / args.leverage
+        if not margin >= SUWAPPU_QUOTE_MIN_MARGIN_USD:
+            raise ValueError(
+                f"Quotes need at least ${SUWAPPU_QUOTE_MIN_MARGIN_USD:g} of margin; this size "
+                f"and leverage come to about ${margin:.2f} at the current mark price"
+            )
 
         quote = await client.perps.quote(
             market.name,
@@ -109,7 +136,9 @@ async def cmd_quote(args: argparse.Namespace) -> None:
             args.leverage,
         )
         if args.json:
-            print(json.dumps(quote.model_dump(), indent=2))
+            row = quote.model_dump()
+            row["liquidation_price"] = liquidation_or_none(quote.liquidation_price)
+            print(json.dumps(row, indent=2))
             return
 
         print(
@@ -119,7 +148,11 @@ async def cmd_quote(args: argparse.Namespace) -> None:
         print("  Read-only quote — no position is opened.")
         print(f"  Entry:       ${quote.entry_price:,.2f}")
         print(f"  Margin:      ${quote.margin:.2f}")
-        print(f"  Liquidation: ${quote.liquidation_price:.2f}")
+        liquidation = liquidation_or_none(quote.liquidation_price)
+        print(
+            "  Liquidation: "
+            + ("not available" if liquidation is None else f"${liquidation:.2f}")
+        )
         print(f"  Fee:         ${quote.fee:.2f}")
         print(f"  Funding:     {quote.funding_rate * 100:.4f}%")
     finally:
@@ -132,7 +165,14 @@ async def cmd_positions(args: argparse.Namespace) -> None:
     try:
         positions = await client.perps.positions(address)
         if args.json:
-            print(json.dumps([position.model_dump() for position in positions], indent=2))
+            rows = [
+                {
+                    **position.model_dump(),
+                    "liquidation_price": liquidation_or_none(position.liquidation_price),
+                }
+                for position in positions
+            ]
+            print(json.dumps(rows, indent=2))
             return
         if not positions:
             print("No open positions.")
