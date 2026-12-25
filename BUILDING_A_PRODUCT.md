@@ -115,7 +115,7 @@ Store enough evidence to explain an alert later:
 Remember the boundaries:
 
 - market and position values are independent reads, not an atomic exchange snapshot;
-- `liquidationPrice: 0` is unavailable, not a valid zero-dollar liquidation price;
+- a raw API `liquidationPrice` of `0` means unavailable, not a zero-dollar liquidation price; this tool reports `null`;
 - reported liquidation is monitoring evidence, not a liquidation guarantee;
 - `fundingRate` is current market context, not accrued funding P&L;
 - quote entry/liquidation/fee values are indicative and do not guarantee a fill.

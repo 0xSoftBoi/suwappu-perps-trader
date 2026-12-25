@@ -44,6 +44,7 @@ Do not add wallet addresses, query strings, API keys, response bodies, or except
 | Failure | Monitor behavior | Operator action |
 |---|---|---|
 | 408/429/5xx or transport failure on GET | bounded retry | inspect provider health/rate limits if sustained |
+| HTTP 451 region restriction | print the API's notice, no retry, exit 1, alert state unchanged | stop the schedule; the service is not offered in that region |
 | quote request failure | no automatic retry | decide/retry explicitly; quote is non-idempotent in current MCP contract |
 | invalid API response | fail evaluation | investigate contract/provider drift |
 | corrupt watch state | fail closed | restore known-good state or inspect before deliberate reset |

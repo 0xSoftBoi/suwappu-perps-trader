@@ -14,6 +14,7 @@ This repository keeps the historical `suwappu-perps-trader` name, but version 2 
 | `quote` | indicative margin/liquidation/fee estimate | authenticated read/quote | No |
 | `positions` | open positions for one address | authenticated read | No |
 | `risk` | derived notional, P&L-on-margin, liquidation distance, leverage utilization | authenticated read | No |
+| `risk --funding-hours <n>` | adds the captured funding-rate trend for held markets | authenticated read | No |
 | `watch` | transition-only liquidation-distance decisions with hysteresis | authenticated read | Yes |
 
 `watch` is the standalone product boundary. Run it from cron, a queue worker, or a scheduler; deliver only rows where `shouldNotify` is `true` to your webhook/email/pager layer.
@@ -33,6 +34,7 @@ export HL_ADDRESS=0x1111111111111111111111111111111111111111
 bun src/cli.ts markets --top 5
 bun src/cli.ts positions --json
 bun src/cli.ts risk --warn-within 10 --json
+bun src/cli.ts risk --funding-hours 24
 bun src/cli.ts watch --warn-within 10 --hysteresis 2 --json
 ```
 
@@ -74,9 +76,11 @@ short liquidation distance = (liquidation - mark) / mark × 100
 leverage utilization = leverage / returned maxLeverage × 100
 ```
 
-`liquidationPrice: 0` means unavailable on the current Suwappu position path, so the derived distance becomes `null`. A non-positive directional distance is surfaced as a warning rather than normalized away.
+The API sends `liquidationPrice: 0` when it has none. This tool reports that as `null`, never as a price, and the derived distance is `null` too. A non-positive directional distance is surfaced as a warning rather than normalized away.
 
 `fundingRate` is the current raw Hyperliquid market funding context returned through Suwappu. It is **not** accrued position funding P&L and is not a forecast.
+
+`--funding-hours <1-24>` adds `fundingTrends`: average, minimum, maximum, first, and latest raw rate per held market, from samples Suwappu captures about once a minute. Check `samples`, `firstAt`, and `latestAt` for gaps. `status` is `no_data` when nothing was captured and `unavailable` when the read failed; neither hides the risk snapshot.
 
 Positions and market metadata are independent upstream reads. `computedAt` is local client computation time, so the composed snapshot is not an atomic exchange observation.
 
@@ -93,9 +97,13 @@ Defaults:
 | safe GET retry statuses | transport, 408, 429, 5xx | bounded exponential backoff; `Retry-After` capped at 5s |
 | quote retries | none | one attempt |
 
+### Region restriction
+
+Suwappu does not offer futures in every region. In a restricted region every command prints the API's notice, for example `Futures and prediction markets are not available in your region. (HTTP 451)`, and exits with status 1. This is final: the tool does not retry, and it does not request funding history unless the positions read succeeded first.
+
 `quote` stays one-shot because Suwappu's hosted MCP contract currently marks `perps_quote` read-only but non-idempotent. A monitoring tool should not invent retry semantics the service does not promise.
 
-Set `SUWAPPU_API_EVENTS=1` for metadata-only stderr events containing operation, outcome, attempt, duration, and HTTP status. They intentionally exclude API keys, URLs, query strings, wallet addresses, request/response bodies, and exception text. User-facing HTTP errors also omit upstream response bodies.
+Set `SUWAPPU_API_EVENTS=1` for metadata-only stderr events containing operation, outcome, attempt, duration, and HTTP status. They intentionally exclude API keys, URLs, query strings, wallet addresses, request/response bodies, and exception text. User-facing HTTP errors also omit upstream response bodies, except the region notice above.
 
 `SUWAPPU_API_URL` may override the API origin. It must be HTTPS, except for localhost development; credentials, query parameters, and fragments in the configured base URL are rejected. Authenticated calls refuse to send `SUWAPPU_API_KEY` to a non-Suwappu/non-local origin unless you explicitly set `SUWAPPU_ALLOW_CUSTOM_AUTH_ORIGIN=1` after verifying that endpoint. Public `markets` reads never attach the key.
 
@@ -123,7 +131,7 @@ The Python companion is for SDK learning and snapshot parity; the durable `watch
 
 ## Quote contract
 
-`quote` fetches current market metadata first and validates the requested market, positive base-asset size, side, and leverage. It uses the lower of the returned Suwappu quote maximum and the current 20x request ceiling.
+`quote` fetches current market metadata first and validates the requested market, positive base-asset size, side, leverage, and the $10 minimum margin at the current mark price. The API answers a generic HTTP 500 for these mistakes, so they are caught here. It uses the lower of the returned Suwappu quote maximum and the current 20x request ceiling.
 
 The result is indicative. Entry uses current venue midpoint/mark context and liquidation is approximate; it does not model a guaranteed fill, full order-book depth, or execution slippage. No transaction is signed or submitted.
 
