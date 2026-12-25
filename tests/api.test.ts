@@ -53,6 +53,32 @@ describe("Suwappu perps REST client", () => {
     expect(markets[0]).toEqual(market);
   });
 
+  it("treats a region block as final and keeps funding history locked behind it", async () => {
+    process.env.SUWAPPU_API_KEY = "suwappu_sk_test_key_that_is_long_enough";
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return json({ error: "REGION_RESTRICTED", message: "Not available in your region." }, 451);
+    }) as unknown as typeof fetch;
+
+    await expect(
+      perpsApi.positions("0x1111111111111111111111111111111111111111"),
+    ).rejects.toThrow("Not available in your region. (HTTP 451)");
+    await expect(perpsApi.fundingHistory("ETH", new Date())).rejects.toThrow("positions read first");
+    expect(calls).toBe(1);
+  });
+
+  it("reports a liquidation price of 0 as unavailable", async () => {
+    process.env.SUWAPPU_API_KEY = "suwappu_sk_test_key_that_is_long_enough";
+    globalThis.fetch = (async () =>
+      json({
+        market: "ETH-USD", side: "long", size: 1, leverage: 5, entryPrice: 3200, margin: 640,
+        liquidationPrice: 0, fundingRate: 0.0000125, fee: 1,
+      })) as unknown as typeof fetch;
+    const quote = await perpsApi.quote({ market: "ETH-USD", side: "long", size: 1, leverage: 5 });
+    expect(quote.liquidationPrice).toBeNull();
+  });
+
   it("authenticates position reads without putting the key in the URL", async () => {
     process.env.SUWAPPU_API_KEY = "suwappu_sk_test_key_that_is_long_enough";
     process.env.SUWAPPU_READ_RETRIES = "0";
