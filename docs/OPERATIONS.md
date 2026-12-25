@@ -4,7 +4,7 @@ This runbook covers the standalone TypeScript monitor. It is deliberately smalle
 
 ## Runtime contract
 
-- Bun: 1.3.14 or newer compatible runtime; CI and image pin 1.3.14.
+- Bun: 1.4.5 or newer compatible runtime; CI and image pin 1.4.5.
 - Default command: `--help` (no network or credential required).
 - Authenticated commands: `quote`, `positions`, `risk`, `watch` require `SUWAPPU_API_KEY`.
 - Persistent path: `SUWAPPU_PERPS_STATE_DIR` (container default `/data/state`).

@@ -30,8 +30,8 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           output: codeql-results
-          # This private repo does not have GitHub Code Security enabled. Keep
-          # CodeQL as a CI gate without requiring a repository/billing change.
+          # Keep CodeQL as a CI gate on its own SARIF. Results are not uploaded to
+          # GitHub code scanning; turning that on is a repository-owner choice.
           upload: never
       - name: Gate CodeQL findings
         shell: bash
@@ -45,7 +45,7 @@ jobs:
           jq -s -e '[.[].runs[]?.results[]?] | length == 0' "${sarif_files[@]}"
       - name: Retain CodeQL SARIF
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codeql-${{ matrix.language }}-sarif
           path: codeql-results

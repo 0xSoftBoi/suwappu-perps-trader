@@ -22,7 +22,7 @@ The repository contains **no signing key, open-position, close-position, or orde
 
 ## Quick start
 
-Requirements: Bun 1.3.14+ and a Suwappu agent key for authenticated commands.
+Requirements: Bun 1.4.5+ and a Suwappu agent key for authenticated commands.
 
 ```bash
 bun install --frozen-lockfile

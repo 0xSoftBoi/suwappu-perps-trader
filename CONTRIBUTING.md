@@ -28,7 +28,7 @@ python -m unittest discover -s tests -p 'test_*.py'
 pip-audit -r requirements.txt
 ```
 
-CI must keep both dependency audits and the private-repo SARIF-gated TypeScript/Python CodeQL checks green.
+CI must keep both dependency audits and the SARIF-gated TypeScript/Python CodeQL checks green.
 
 If you change the container or runtime defaults, also verify `docker run --network none ... --help` and a non-root UID. If you change the JSON schema, state machine, thresholds, or authority model, update `README.md`, `BUILDING_A_PRODUCT.md`, `docs/OPERATIONS.md`, tests, and `CHANGELOG.md` in the same pull request.
 
